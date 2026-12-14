@@ -1,7 +1,7 @@
 name: photo_resizer
 description: "Photo resizer and compressor with advanced scaling."
 publish_to: "none"
-version: 1.5.0+15
+version: 1.5.3+18
 
 environment:
   sdk: ">=3.0.0 <4.0.0"

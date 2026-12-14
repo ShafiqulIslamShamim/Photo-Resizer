@@ -114,7 +114,6 @@ Issues and suggestions are welcome. Pull requests are considered at the maintain
 <div align="center">
 
 <a href="https://play.google.com/store/apps/details?id=com.shamim.photoresizer"><img src="assets/logo/play.png" height="50"></a>
-<a href="https://github.com/ShafiqulIslamShamim/Photo-Resizer"><img src="assets/logo/github.png" height="50"></a>
 
 </div>
 

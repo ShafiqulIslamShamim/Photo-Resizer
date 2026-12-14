@@ -1,4 +1,4 @@
-name: Build Flutter release APK
+name: Build Flutter release
 
 on:
   push:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Android release APK
+    name: Build Android release
     runs-on: ubuntu-latest
     
     env:
@@ -65,12 +65,18 @@ jobs:
 
       - name: Build Android App Bundle
         run: flutter build appbundle --release
+        
+      # Build Android APK
+      - name: Build Android Release APK
+        run: flutter build apk --release
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4
         with:
           name: photo-resizer-release
-          path: build/app/outputs/bundle/release/app-release.aab
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/bundle/release/app-release.aab
 
       - name: Deploy to GitHub Pages Branch
         uses: peaceiris/actions-gh-pages@v4

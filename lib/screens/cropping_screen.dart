@@ -935,6 +935,7 @@ class _CropPainter extends CustomPainter {
     canvas.drawPath(hole, Paint()..blendMode = BlendMode.clear..style = PaintingStyle.fill);
     canvas.restore();
 
+    _drawGrid(canvas);
     canvas.drawPath(
       hole,
       Paint()
@@ -942,7 +943,6 @@ class _CropPainter extends CustomPainter {
         ..strokeWidth = 3.5
         ..color = Colors.white,
     );
-    _drawGrid(canvas);
     _drawCorners(canvas);
     if (geo.isFreeform) {
       for (final p in [
@@ -981,39 +981,33 @@ class _CropPainter extends CustomPainter {
   }
 
   void _drawGrid(Canvas canvas) {
-    if (grid == GridOption.none) return;
-    final paint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.5)
-      ..strokeWidth = 3;
+    final fractions = switch (grid) {
+      GridOption.none => const <double>[],
+      GridOption.ruleOfThirds => const [1 / 3, 2 / 3],
+      GridOption.goldenRatio => const [0.382, 0.618],
+      GridOption.fourByFour => const [0.25, 0.5, 0.75],
+    };
+    if (fractions.isEmpty) return;
+
     final x1 = geo.cropX1, y1 = geo.cropY1, x2 = geo.cropX2, y2 = geo.cropY2;
     final w = geo.cropW, h = geo.cropH;
 
-    void vertical(double f) => canvas.drawLine(Offset(x1 + w * f, y1), Offset(x1 + w * f, y2), paint);
-    void horizontal(double f) => canvas.drawLine(Offset(x1, y1 + h * f), Offset(x2, y1 + h * f), paint);
+    // Draw a dark contrast stroke behind the white grid lines so the grid
+    // remains clearly visible over white, black, gray, and colorful images.
+    final paints = [
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.45)
+        ..strokeWidth = 3.5,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.85)
+        ..strokeWidth = 1.5,
+    ];
 
-    switch (grid) {
-      case GridOption.ruleOfThirds:
-        vertical(1 / 3);
-        vertical(2 / 3);
-        horizontal(1 / 3);
-        horizontal(2 / 3);
-        break;
-      case GridOption.goldenRatio:
-        vertical(0.382);
-        vertical(0.618);
-        horizontal(0.382);
-        horizontal(0.618);
-        break;
-      case GridOption.fourByFour:
-        vertical(0.25);
-        vertical(0.5);
-        vertical(0.75);
-        horizontal(0.25);
-        horizontal(0.5);
-        horizontal(0.75);
-        break;
-      case GridOption.none:
-        break;
+    for (final paint in paints) {
+      for (final f in fractions) {
+        canvas.drawLine(Offset(x1 + w * f, y1), Offset(x1 + w * f, y2), paint);
+        canvas.drawLine(Offset(x1, y1 + h * f), Offset(x2, y1 + h * f), paint);
+      }
     }
   }
 

@@ -1,5 +1,8 @@
 PRIVACY POLICY
-Last updated: July 05, 2026
+
+Effective Date: July 05, 2026
+Developer Name: Shafiqul Islam Shamim
+Contact Email: shafiqulislamshamimofficial@gmail.com
 
 This Privacy Policy describes how the Photo Resizer mobile application (the "App") handles your information. We are committed to protecting your privacy and ensuring a secure experience.
 
@@ -31,4 +34,7 @@ We employ industry-standard security measures to safeguard any data transmitted 
 We may update this Privacy Policy from time to time to reflect changes in our practices or legal obligations. We recommend reviewing this document periodically.
 
 6. CONTACT US
-If you have any questions or concerns regarding this Privacy Policy or the local storage practices of the App, please reach out to the developer directly.
+If you have any questions or concerns regarding this Privacy Policy, please contact:
+
+Developer: Shafiqul Islam Shamim
+Email: shafiqulislamshamimofficial@gmail.com

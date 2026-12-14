@@ -4,8 +4,8 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'controllers/theme_controller.dart';
 import 'firebase_options.dart';
@@ -13,24 +13,40 @@ import 'screens/home_screen.dart';
 import 'screens/settings/settings_screen.dart';
 import 'services/analytics_service.dart';
 
-Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+bool get _isCrashlyticsSupported =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS);
 
-  // Firebase must be initialized before any Firebase service is used.
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
-
-  // Forward Flutter framework errors to Crashlytics.
-  FlutterError.onError = (details) {
-    FirebaseCrashlytics.instance.recordFlutterFatalError(details);
-  };
-
-  // Forward asynchronous errors that happen outside the Flutter framework.
+void main() {
+  // Keep WidgetsFlutterBinding.ensureInitialized() and runApp() in the same
+  // zone to avoid Flutter zone-mismatch errors.
   runZonedGuarded(
-    () => runApp(const PhotoResizerApp()),
+    () async {
+      WidgetsFlutterBinding.ensureInitialized();
+
+      try {
+        await Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        );
+      } catch (_) {
+        // Unsupported desktop platforms or unconfigured test environments
+        // should still launch the app cleanly.
+      }
+
+      if (_isCrashlyticsSupported && Firebase.apps.isNotEmpty) {
+        FlutterError.onError = (details) {
+          FirebaseCrashlytics.instance.recordFlutterFatalError(details);
+        };
+      }
+
+      runApp(const PhotoResizerApp());
+    },
     (error, stack) {
-      FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+      if (_isCrashlyticsSupported && Firebase.apps.isNotEmpty) {
+        FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+      }
     },
   );
 }
@@ -113,12 +129,16 @@ class _PhotoResizerAppState extends State<PhotoResizerApp> {
 
   @override
   Widget build(BuildContext context) {
+    final analyticsObserver = AppAnalytics.observerOrNull;
+
     return DynamicColorBuilder(
       builder: (lightDynamic, darkDynamic) {
         final hasDynamic = lightDynamic != null || darkDynamic != null;
         if (themeController.isDynamicSupported.value != hasDynamic) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            themeController.isDynamicSupported.value = hasDynamic;
+            if (mounted) {
+              themeController.isDynamicSupported.value = hasDynamic;
+            }
           });
         }
 
@@ -163,7 +183,10 @@ class _PhotoResizerAppState extends State<PhotoResizerApp> {
             return MaterialApp(
               title: 'Photo Resizer',
               navigatorKey: _navigatorKey,
-              navigatorObservers: [_routeTracker, AppAnalytics.observer],
+              navigatorObservers: [
+                _routeTracker,
+                if (analyticsObserver != null) analyticsObserver,
+              ],
               debugShowCheckedModeBanner: false,
               theme: ThemeData(
                 colorScheme: lightScheme,

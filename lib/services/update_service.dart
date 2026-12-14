@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+
+import 'update_http_stub.dart'
+    if (dart.library.io) 'update_http_io.dart' as http_impl;
+import 'update_http_stub.dart' show UpdateHttpErrorType;
 
 enum UpdateStatus {
   upToDate,
@@ -64,7 +67,8 @@ class UpdateService {
       );
     }
 
-    if (Platform.isIOS || Platform.isMacOS) {
+    if (defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS) {
       return _checkAppleAppStore(
         packageName: packageName,
         appName: appName,
@@ -92,32 +96,22 @@ class UpdateService {
     final storeUrl =
         'https://apps.apple.com/app/lookup?bundleId=$packageName';
 
-    HttpClient? client;
-    try {
-      client = HttpClient();
-      client.connectionTimeout = const Duration(seconds: 10);
+    final res = await http_impl.fetchUpdateUrl(
+      Uri.parse('https://itunes.apple.com/lookup?bundleId=$packageName'),
+      headers: const {
+        'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)',
+        'accept': 'application/json',
+      },
+    );
 
-      final uri = Uri.parse(
-        'https://itunes.apple.com/lookup?bundleId=$packageName',
-      );
-      final request =
-          await client.getUrl(uri).timeout(const Duration(seconds: 10));
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)',
-      );
-      request.headers.set(
-        HttpHeaders.acceptHeader,
-        'application/json',
-      );
+    if (res.errorType != UpdateHttpErrorType.none) {
+      return _errorFromFetch(res.errorType, storeName, currentVersion, currentBuild);
+    }
 
-      final response =
-          await request.close().timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 200) {
-        final responseBody = await response.transform(utf8.decoder).join();
+    if (res.statusCode == 200 && res.body != null) {
+      try {
         final Map<String, dynamic> data =
-            jsonDecode(responseBody) as Map<String, dynamic>;
+            jsonDecode(res.body!) as Map<String, dynamic>;
 
         final resultCount = data['resultCount'] as int? ?? 0;
         final results = data['results'] as List<dynamic>? ?? [];
@@ -132,14 +126,11 @@ class UpdateService {
               (firstResult['releaseNotes'] as String? ?? '').trim();
           final String trackName =
               (firstResult['trackName'] as String? ?? appName).trim();
-          // The lookup API rarely exposes a build number, but use it when present.
           final int? remoteBuild = int.tryParse(
             (firstResult['bundleVersion'] as String? ?? '').trim(),
           );
 
           if (remoteVersionStr.isEmpty) {
-            // The store found the app but the payload carried no version.
-            // Fail loudly instead of silently reporting "up to date".
             return UpdateCheckResult(
               status: UpdateStatus.error,
               storeName: storeName,
@@ -180,7 +171,6 @@ class UpdateService {
             );
           }
         } else {
-          // App not found on App Store yet; current installed version is latest
           return UpdateCheckResult(
             status: UpdateStatus.upToDate,
             storeName: storeName,
@@ -189,45 +179,25 @@ class UpdateService {
             downloadUrl: storeUrl,
           );
         }
-      } else {
+      } catch (_) {
         return UpdateCheckResult(
           status: UpdateStatus.error,
           storeName: storeName,
           currentVersion: currentVersion,
           currentBuild: currentBuild,
-          errorMessage:
-              'Server responded with status code: ${response.statusCode}',
+          errorMessage: unexpectedError,
         );
       }
-    } on SocketException {
-      return UpdateCheckResult(
-        status: UpdateStatus.error,
-        storeName: storeName,
-        currentVersion: currentVersion,
-        currentBuild: currentBuild,
-        errorMessage:
-            'Unable to connect to $storeName. Please check your internet connection.',
-      );
-    } on TimeoutException {
-      return UpdateCheckResult(
-        status: UpdateStatus.error,
-        storeName: storeName,
-        currentVersion: currentVersion,
-        currentBuild: currentBuild,
-        errorMessage:
-            'Connection to $storeName timed out. Please try again later.',
-      );
-    } catch (e) {
-      return UpdateCheckResult(
-        status: UpdateStatus.error,
-        storeName: storeName,
-        currentVersion: currentVersion,
-        currentBuild: currentBuild,
-        errorMessage: unexpectedError,
-      );
-    } finally {
-      client?.close();
     }
+
+    return UpdateCheckResult(
+      status: UpdateStatus.error,
+      storeName: storeName,
+      currentVersion: currentVersion,
+      currentBuild: currentBuild,
+      errorMessage:
+          'Server responded with status code: ${res.statusCode ?? 'unknown'}',
+    );
   }
 
   /// Checks for updates on Google Play Store.
@@ -240,131 +210,112 @@ class UpdateService {
     final storeUrl =
         'https://play.google.com/store/apps/details?id=$packageName';
 
-    HttpClient? client;
-    try {
-      client = HttpClient();
-      client.connectionTimeout = const Duration(seconds: 10);
+    final res = await http_impl.fetchUpdateUrl(
+      Uri.parse('$storeUrl&hl=en'),
+      headers: const {
+        'user-agent':
+            'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        'accept': 'text/html,application/xhtml+xml',
+      },
+    );
 
-      final uri = Uri.parse('$storeUrl&hl=en');
-      final request =
-          await client.getUrl(uri).timeout(const Duration(seconds: 10));
+    if (res.errorType != UpdateHttpErrorType.none) {
+      return _errorFromFetch(res.errorType, storeName, currentVersion, currentBuild);
+    }
 
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-      );
-      request.headers.set(
-          HttpHeaders.acceptHeader, 'text/html,application/xhtml+xml');
+    if (res.statusCode == 200 && res.body != null) {
+      final String? remoteVersion = _extractPlayStoreVersion(res.body!);
 
-      final response =
-          await request.close().timeout(const Duration(seconds: 10));
+      if (remoteVersion != null && remoteVersion.isNotEmpty) {
+        final bool hasNewer = _isNewerVersion(
+          remoteVersionStr: remoteVersion,
+          currentVersionStr: currentVersion,
+        );
 
-      if (response.statusCode == 200) {
-        final responseBody = await response.transform(utf8.decoder).join();
-
-        // Extract version from Google Play Store HTML payload
-        final String? remoteVersion = _extractPlayStoreVersion(responseBody);
-
-        if (remoteVersion != null && remoteVersion.isNotEmpty) {
-          final bool hasNewer = _isNewerVersion(
-            remoteVersionStr: remoteVersion,
-            currentVersionStr: currentVersion,
-          );
-
-          if (hasNewer) {
-            return UpdateCheckResult(
-              status: UpdateStatus.updateAvailable,
-              storeName: storeName,
-              currentVersion: currentVersion,
-              currentBuild: currentBuild,
-              latestVersion: remoteVersion,
-              releaseTitle: 'Version $remoteVersion on Google Play',
-              releaseNotes:
-                  'A newer version ($remoteVersion) is available on $storeName.',
-              downloadUrl: storeUrl,
-            );
-          } else {
-            return UpdateCheckResult(
-              status: UpdateStatus.upToDate,
-              storeName: storeName,
-              currentVersion: currentVersion,
-              currentBuild: currentBuild,
-              latestVersion: remoteVersion,
-              downloadUrl: storeUrl,
-            );
-          }
-        } else {
-          // The page loaded but no version could be parsed: the store payload
-          // changed. Report a failed check rather than a false "up to date".
+        if (hasNewer) {
           return UpdateCheckResult(
-            status: UpdateStatus.error,
+            status: UpdateStatus.updateAvailable,
             storeName: storeName,
             currentVersion: currentVersion,
             currentBuild: currentBuild,
-            errorMessage: unexpectedError,
+            latestVersion: remoteVersion,
+            releaseTitle: 'Version $remoteVersion on Google Play',
+            releaseNotes:
+                'A newer version ($remoteVersion) is available on $storeName.',
+            downloadUrl: storeUrl,
+          );
+        } else {
+          return UpdateCheckResult(
+            status: UpdateStatus.upToDate,
+            storeName: storeName,
+            currentVersion: currentVersion,
+            currentBuild: currentBuild,
+            latestVersion: remoteVersion,
+            downloadUrl: storeUrl,
           );
         }
-      } else if (response.statusCode == 404) {
-        // App listing not found (e.g. unpublished/testing); current version is up to date
-        return UpdateCheckResult(
-          status: UpdateStatus.upToDate,
-          storeName: storeName,
-          currentVersion: currentVersion,
-          currentBuild: currentBuild,
-          downloadUrl: storeUrl,
-        );
       } else {
         return UpdateCheckResult(
           status: UpdateStatus.error,
           storeName: storeName,
           currentVersion: currentVersion,
           currentBuild: currentBuild,
-          errorMessage:
-              'Server responded with status code: ${response.statusCode}',
+          errorMessage: unexpectedError,
         );
       }
-    } on SocketException {
+    } else if (res.statusCode == 404) {
       return UpdateCheckResult(
-        status: UpdateStatus.error,
+        status: UpdateStatus.upToDate,
         storeName: storeName,
         currentVersion: currentVersion,
         currentBuild: currentBuild,
-        errorMessage:
-            'Unable to connect to $storeName. Please check your internet connection.',
+        downloadUrl: storeUrl,
       );
-    } on TimeoutException {
-      return UpdateCheckResult(
-        status: UpdateStatus.error,
-        storeName: storeName,
-        currentVersion: currentVersion,
-        currentBuild: currentBuild,
-        errorMessage:
-            'Connection to $storeName timed out. Please try again later.',
-      );
-    } catch (e) {
-      return UpdateCheckResult(
-        status: UpdateStatus.error,
-        storeName: storeName,
-        currentVersion: currentVersion,
-        currentBuild: currentBuild,
-        errorMessage: unexpectedError,
-      );
-    } finally {
-      client?.close();
     }
+
+    return UpdateCheckResult(
+      status: UpdateStatus.error,
+      storeName: storeName,
+      currentVersion: currentVersion,
+      currentBuild: currentBuild,
+      errorMessage:
+          'Server responded with status code: ${res.statusCode ?? 'unknown'}',
+    );
+  }
+
+  static UpdateCheckResult _errorFromFetch(
+    UpdateHttpErrorType errorType,
+    String storeName,
+    String currentVersion,
+    int currentBuild,
+  ) {
+    final msg = switch (errorType) {
+      UpdateHttpErrorType.socket =>
+        'Unable to connect to $storeName. Please check your internet connection.',
+      UpdateHttpErrorType.timeout =>
+        'Connection to $storeName timed out. Please try again later.',
+      _ => unexpectedError,
+    };
+    return UpdateCheckResult(
+      status: UpdateStatus.error,
+      storeName: storeName,
+      currentVersion: currentVersion,
+      currentBuild: currentBuild,
+      errorMessage: msg,
+    );
   }
 
   /// Extracts version string from Google Play Store HTML.
   static String? _extractPlayStoreVersion(String html) {
-    // Pattern 1: Play Store modern payload: [[["2.5"]]
-    final pattern1 = RegExp(r'\[\[\["([0-9]+(?:\.[0-9]+)+)"\]\]');
+    // Pattern 1: Play Store modern payload: [[["1.5.0"]]
+    final pattern1 = RegExp(r'\[\[\["(\d+\.\d+(?:\.\d+)*)"\]\]');
     final match1 = pattern1.firstMatch(html);
     if (match1 != null) {
       return match1.group(1);
     }
 
     // Pattern 2: Payload key ds:5 format: ]]],"1.0.1",null
-    final pattern2 = RegExp(r'\]\]\],\s*"([0-9]+(?:\.[0-9]+)+)"\s*,\s*null');
+    final pattern2 = RegExp(r'\]\]\],\s*"(\d+\.\d+(?:\.\d+)*)"\s*,\s*null');
     final match2 = pattern2.firstMatch(html);
     if (match2 != null) {
       return match2.group(1);
@@ -372,7 +323,7 @@ class UpdateService {
 
     // Pattern 3: itemprop softwareVersion
     final pattern3 = RegExp(
-      r'itemprop="softwareVersion">\s*([0-9]+(?:\.[0-9]+)+)\s*<',
+      r'itemprop="softwareVersion">\s*(\d+\.\d+(?:\.\d+)*)\s*<',
     );
     final match3 = pattern3.firstMatch(html);
     if (match3 != null) {
@@ -380,7 +331,7 @@ class UpdateService {
     }
 
     // Pattern 4: Generic JSON array format: ["1.0.1", [
-    final pattern4 = RegExp(r'\["([0-9]+(?:\.[0-9]+)+)",\s*\[');
+    final pattern4 = RegExp(r'\["(\d+\.\d+\.\d+(?:\.\d+)*)",\s*\[');
     final match4 = pattern4.firstMatch(html);
     if (match4 != null) {
       return match4.group(1);
@@ -390,11 +341,6 @@ class UpdateService {
   }
 
   /// Compares the store version against the installed one.
-  ///
-  /// When the version names are equal, the build numbers decide if both are
-  /// known. Neither the App Store lookup API nor the Play Store page exposes a
-  /// build number, so in practice this is a version-name comparison and a
-  /// release that only bumps `versionCode` cannot be detected.
   static bool _isNewerVersion({
     required String remoteVersionStr,
     required String currentVersionStr,
@@ -418,7 +364,6 @@ class UpdateService {
       if (r < c) return false;
     }
 
-    // Same version name: a newer build of the same version is still an update.
     if (remoteBuild != null && currentBuild != null) {
       return remoteBuild > currentBuild;
     }

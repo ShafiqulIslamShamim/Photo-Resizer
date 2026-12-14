@@ -12,7 +12,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart'
     show MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter/widgets.dart'
-    show BlendMode, Canvas, FilterQuality, ImageShader, Matrix4, Offset, Paint, Path, Rect, TileMode, VertexMode;
+    show Canvas, FilterQuality, Matrix4, Offset, Paint, Path, Rect;
 import 'package:image/image.dart' as img;
 
 import '../models/photo_models.dart';
@@ -102,18 +102,20 @@ class ImageUtils {
       var w = 0;
       var h = 0;
       var orientation = 1;
+      var foundSof = false;
+      var foundExif = false;
       final len = bytes.length;
 
-      while (i < len - 8) {
+      while (i < len - 3) {
         if (bytes[i] != 0xFF) {
           i++;
           continue;
         }
-        var marker = bytes[i + 1];
         while (i + 1 < len && bytes[i + 1] == 0xFF) {
           i++;
-          marker = bytes[i + 1];
         }
+        if (i + 1 >= len) break;
+        final marker = bytes[i + 1];
 
         // SOF markers containing width and height
         if (marker == 0xC0 ||
@@ -129,15 +131,21 @@ class ImageUtils {
             marker == 0xCD ||
             marker == 0xCE ||
             marker == 0xCF) {
-          if (i + 8 < len) {
+          if (i + 8 < len && !foundSof) {
             h = (bytes[i + 5] << 8) | bytes[i + 6];
             w = (bytes[i + 7] << 8) | bytes[i + 8];
-            break;
+            foundSof = true;
+            if (foundExif) break;
           }
+          if (i + 3 >= len) break;
+          final segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+          if (segLen < 2) break;
+          i += 2 + segLen;
         } else if (marker == 0xE1) {
           // APP1 / EXIF
           if (i + 3 < len) {
             final segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+            if (segLen < 2) break;
             if (i + 10 < len &&
                 bytes[i + 4] == 0x45 &&
                 bytes[i + 5] == 0x78 &&
@@ -145,6 +153,7 @@ class ImageUtils {
                 bytes[i + 7] == 0x66 &&
                 bytes[i + 8] == 0x00 &&
                 bytes[i + 9] == 0x00) {
+              foundExif = true;
               final exifStart = i + 10;
               final exifEnd = math.min(i + 2 + segLen, len);
               if (exifEnd - exifStart >= 8) {
@@ -188,6 +197,7 @@ class ImageUtils {
                   }
                 }
               }
+              if (foundSof) break;
             }
             i += 2 + segLen;
           } else {
@@ -195,11 +205,12 @@ class ImageUtils {
           }
         } else if (marker == 0xD9 || marker == 0xDA) {
           break;
-        } else if ((marker >= 0xD0 && marker <= 0xD7) || marker == 0x01) {
+        } else if ((marker >= 0xD0 && marker <= 0xD8) || marker == 0x01 || marker == 0x00) {
           i += 2;
         } else {
           if (i + 3 < len) {
             final segLen = (bytes[i + 2] << 8) | bytes[i + 3];
+            if (segLen < 2) break;
             i += 2 + segLen;
           } else {
             break;
@@ -348,11 +359,10 @@ class ImageUtils {
       int? targetW;
       int? targetH;
       if (headerInfo != null) {
-        final longest = math.max(headerInfo.width, headerInfo.height);
-        if (longest > maxSize) {
-          final scale = maxSize / longest;
-          targetW = math.max(1, (headerInfo.width * scale).round());
-          targetH = math.max(1, (headerInfo.height * scale).round());
+        if (headerInfo.width >= headerInfo.height) {
+          if (headerInfo.width > maxSize) targetW = maxSize;
+        } else {
+          if (headerInfo.height > maxSize) targetH = maxSize;
         }
       }
 
@@ -405,31 +415,6 @@ class ImageUtils {
         );
       }
       return toJpegBytes(createDisplayCopy(current, maxSize: maxSize));
-    }
-  }
-
-  /// Rotates an existing small display thumbnail 90° clockwise in ~5ms.
-  static Future<Uint8List> rotateDisplayBytes(Uint8List displayBytes) async {
-    try {
-      final codec = await ui.instantiateImageCodec(displayBytes);
-      final frame = await codec.getNextFrame();
-      final img = frame.image;
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.translate(img.height.toDouble(), 0);
-      canvas.rotate(math.pi / 2);
-      canvas.drawImage(img, Offset.zero, Paint());
-      final pic = recorder.endRecording();
-      final rotated = await pic.toImage(img.height, img.width);
-      img.dispose();
-      final byteData = await rotated.toByteData(format: ui.ImageByteFormat.png);
-      rotated.dispose();
-      return byteData!.buffer.asUint8List();
-    } catch (_) {
-      final decoded = img.decodeImage(displayBytes);
-      if (decoded == null) return displayBytes;
-      final rotated = img.copyRotate(decoded, angle: 90, interpolation: img.Interpolation.nearest);
-      return toPngBytes(rotated);
     }
   }
 
@@ -522,64 +507,67 @@ class ImageUtils {
 
       // 2. Perform 4-point perspective warp OR crop + 3D fine perspective
       if (perspectivePoints != null && perspectivePoints.length >= 8) {
-        final tlX = perspectivePoints[0] * oriented.width;
-        final tlY = perspectivePoints[1] * oriented.height;
-        final trX = perspectivePoints[2] * oriented.width;
-        final trY = perspectivePoints[3] * oriented.height;
-        final brX = perspectivePoints[4] * oriented.width;
-        final brY = perspectivePoints[5] * oriented.height;
-        final blX = perspectivePoints[6] * oriented.width;
-        final blY = perspectivePoints[7] * oriented.height;
-
-        final matrix = Float64List.fromList([
-          1, 0, 0, 0,
-          0, 1, 0, 0,
-          0, 0, 1, 0,
-          0, 0, 0, 1,
-        ]);
-        final paint = Paint()
-          ..filterQuality = FilterQuality.high
-          ..shader = ImageShader(oriented, TileMode.clamp, TileMode.clamp, matrix);
-
-        final vertices = ui.Vertices(
-          VertexMode.triangleStrip,
-          [
-            Offset.zero,
-            Offset(outW.toDouble(), 0),
-            Offset(0, outH.toDouble()),
-            Offset(outW.toDouble(), outH.toDouble()),
-          ],
-          textureCoordinates: [
-            Offset(tlX, tlY),
-            Offset(trX, trY),
-            Offset(blX, blY),
-            Offset(brX, brY),
-          ],
+        final ow = oriented.width.toDouble();
+        final oh = oriented.height.toDouble();
+        final srcQuad = [
+          Offset2(perspectivePoints[0] * ow, perspectivePoints[1] * oh),
+          Offset2(perspectivePoints[2] * ow, perspectivePoints[3] * oh),
+          Offset2(perspectivePoints[4] * ow, perspectivePoints[5] * oh),
+          Offset2(perspectivePoints[6] * ow, perspectivePoints[7] * oh),
+        ];
+        final dstQuad = [
+          const Offset2(0, 0),
+          Offset2(outW.toDouble(), 0),
+          Offset2(outW.toDouble(), outH.toDouble()),
+          Offset2(0, outH.toDouble()),
+        ];
+        final projMatrix = _solveProjectiveMatrix4(srcQuad, dstQuad);
+        if (projMatrix == null) {
+          throw StateError('Invalid perspective points');
+        }
+        canvas.save();
+        canvas.transform(projMatrix);
+        canvas.drawImage(
+          oriented,
+          Offset.zero,
+          Paint()..filterQuality = FilterQuality.high,
         );
-        canvas.drawVertices(vertices, BlendMode.src, paint);
+        canvas.restore();
       } else {
-        final safeLeft = left.clamp(0, oriented.width - 1);
-        final safeTop = top.clamp(0, oriented.height - 1);
-        final safeW = width.clamp(1, oriented.width - safeLeft);
-        final safeH = height.clamp(1, oriented.height - safeTop);
-
         if (fineRotation != 0 || perspectiveX != 0 || perspectiveY != 0) {
+          final cropCenterX = left + width / 2.0;
+          final cropCenterY = top + height / 2.0;
+          final srcW = math.max(1, width).toDouble();
+          final srcH = math.max(1, height).toDouble();
+
+          canvas.save();
           final matrix = Matrix4.identity()
             ..setEntry(3, 2, 0.001)
             ..translate(outW / 2.0, outH / 2.0)
             ..rotateX(-perspectiveX * math.pi / 180.0)
             ..rotateY(perspectiveY * math.pi / 180.0)
-            ..rotateZ(-fineRotation * math.pi / 180.0)
-            ..translate(-outW / 2.0, -outH / 2.0);
+            ..rotateZ(fineRotation * math.pi / 180.0)
+            ..scale(outW / srcW, outH / srcH)
+            ..translate(-cropCenterX, -cropCenterY);
           canvas.transform(matrix.storage);
+          canvas.drawImage(
+            oriented,
+            Offset.zero,
+            Paint()..filterQuality = FilterQuality.high,
+          );
+          canvas.restore();
+        } else {
+          final safeLeft = left.clamp(0, oriented.width - 1);
+          final safeTop = top.clamp(0, oriented.height - 1);
+          final safeW = width.clamp(1, oriented.width - safeLeft);
+          final safeH = height.clamp(1, oriented.height - safeTop);
+          canvas.drawImageRect(
+            oriented,
+            Rect.fromLTWH(safeLeft.toDouble(), safeTop.toDouble(), safeW.toDouble(), safeH.toDouble()),
+            Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
+            Paint()..filterQuality = FilterQuality.high,
+          );
         }
-
-        canvas.drawImageRect(
-          oriented,
-          Rect.fromLTWH(safeLeft.toDouble(), safeTop.toDouble(), safeW.toDouble(), safeH.toDouble()),
-          Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
-          Paint()..filterQuality = FilterQuality.high,
-        );
       }
 
       final pic = recorder.endRecording();
@@ -1120,25 +1108,52 @@ class ImageUtils {
   static double _distance(Offset2 a, Offset2 b) =>
       math.sqrt((a.dx - b.dx) * (a.dx - b.dx) + (a.dy - b.dy) * (a.dy - b.dy));
 
+  static Float64List? _solveProjectiveMatrix4(
+    List<Offset2> src,
+    List<Offset2> dst,
+  ) {
+    final h = _solveHomographyPairs(src, dst);
+    if (h == null) return null;
+    // Column-major 4x4 matrix corresponding to 2D projective homography:
+    // [ h0 h1 0 h2 ]
+    // [ h3 h4 0 h5 ]
+    // [  0  0 1  0 ]
+    // [ h6 h7 0  1 ]
+    return Float64List.fromList([
+      h[0], h[3], 0, h[6],
+      h[1], h[4], 0, h[7],
+      0, 0, 1, 0,
+      h[2], h[5], 0, 1,
+    ]);
+  }
+
   static List<double>? _solveHomography(
     Offset2 tl,
     Offset2 tr,
     Offset2 br,
     Offset2 bl,
   ) {
-    final dst = [tl, tr, br, bl];
-    final uv = [
-      Offset2(0, 0),
-      Offset2(1, 0),
-      Offset2(1, 1),
-      Offset2(0, 1),
-    ];
+    return _solveHomographyPairs(
+      const [
+        Offset2(0, 0),
+        Offset2(1, 0),
+        Offset2(1, 1),
+        Offset2(0, 1),
+      ],
+      [tl, tr, br, bl],
+    );
+  }
+
+  static List<double>? _solveHomographyPairs(
+    List<Offset2> from,
+    List<Offset2> to,
+  ) {
     final m = List.generate(8, (_) => List<double>.filled(9, 0.0));
     for (var i = 0; i < 4; i++) {
-      final u = uv[i].dx;
-      final v = uv[i].dy;
-      final x = dst[i].dx;
-      final y = dst[i].dy;
+      final u = from[i].dx;
+      final v = from[i].dy;
+      final x = to[i].dx;
+      final y = to[i].dy;
       m[2 * i] = [u, v, 1, 0, 0, 0, -u * x, -v * x, x];
       m[2 * i + 1] = [0, 0, 0, u, v, 1, -u * y, -v * y, y];
     }
@@ -1210,6 +1225,10 @@ class ImageUtils {
     ExportFormat format = ExportFormat.jpg,
     int? sizeLimitKb,
   }) {
+    final source = format == ExportFormat.jpg
+        ? _flattenTransparentOnWhite(bitmap)
+        : bitmap;
+
     bool isLossy(ExportFormat fmt) => switch (fmt) {
           ExportFormat.png => false,
           ExportFormat.webp => sizeLimitKb != null && sizeLimitKb > 0,
@@ -1219,16 +1238,16 @@ class ImageUtils {
     Uint8List encode(int q, {bool? lossless}) {
       switch (format) {
         case ExportFormat.png:
-          return img.encodePng(bitmap);
+          return img.encodePng(source);
         case ExportFormat.webp:
           return img.encodeWebP(
-            bitmap,
+            source,
             lossless: lossless ?? !isLossy(format),
             quality: q.clamp(0, 100),
             method: 0,
           );
         case ExportFormat.jpg:
-          return img.encodeJpg(bitmap, quality: q.clamp(1, 100));
+          return img.encodeJpg(source, quality: q.clamp(1, 100));
       }
     }
 
@@ -1255,6 +1274,35 @@ class ImageUtils {
       }
     }
     return bestBytes;
+  }
+
+  static img.Image _flattenTransparentOnWhite(img.Image bitmap) {
+    if (bitmap.numChannels < 4) return bitmap;
+    var hasTransparency = false;
+    for (final pixel in bitmap) {
+      if (pixel.a < 255) {
+        hasTransparency = true;
+        break;
+      }
+    }
+    if (!hasTransparency) return bitmap;
+
+    final out = img.Image(width: bitmap.width, height: bitmap.height, numChannels: 3);
+    for (var y = 0; y < bitmap.height; y++) {
+      for (var x = 0; x < bitmap.width; x++) {
+        final p = bitmap.getPixel(x, y);
+        final a = p.a / 255.0;
+        final invA = 1.0 - a;
+        out.setPixelRgb(
+          x,
+          y,
+          (p.r * a + 255.0 * invA).round().clamp(0, 255),
+          (p.g * a + 255.0 * invA).round().clamp(0, 255),
+          (p.b * a + 255.0 * invA).round().clamp(0, 255),
+        );
+      }
+    }
+    return out;
   }
 }
 

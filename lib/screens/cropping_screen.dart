@@ -80,6 +80,10 @@ class _CroppingScreenState extends State<CroppingScreen> {
   int? _activeFreeHandle;
   late double _freeStartLeft, _freeStartTop, _freeStartRight, _freeStartBottom;
   late Offset _freeStartTouch;
+  ThemeController? _fallbackThemeController;
+
+  ThemeController get _effectiveThemeController =>
+      widget.themeController ?? (_fallbackThemeController ??= ThemeController());
 
   static const double _toolsContentHeight = 192.0;
 
@@ -101,6 +105,7 @@ class _CroppingScreenState extends State<CroppingScreen> {
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
+    _fallbackThemeController?.dispose();
     super.dispose();
   }
 
@@ -119,7 +124,7 @@ class _CroppingScreenState extends State<CroppingScreen> {
     } else {
       Navigator.of(context).push(
         SettingsScreen.route(
-          themeController: widget.themeController ?? ThemeController(),
+          themeController: _effectiveThemeController,
         ),
       );
     }
@@ -152,9 +157,15 @@ class _CroppingScreenState extends State<CroppingScreen> {
           statusBarBrightness: Brightness.dark,
         );
 
-        return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: cropSystemUi,
-          child: Scaffold(
+        return PopScope(
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) {
+              c.syncScreenState(ScreenState.configure);
+            }
+          },
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: cropSystemUi,
+            child: Scaffold(
             backgroundColor: Colors.black,
             appBar: AppBar(
               systemOverlayStyle: cropSystemUi,
@@ -208,6 +219,7 @@ class _CroppingScreenState extends State<CroppingScreen> {
               },
             ),
           ),
+        ),
         );
       },
     );
@@ -315,7 +327,9 @@ class _CroppingScreenState extends State<CroppingScreen> {
         final p = d.localFocalPoint;
         if (isPerspective) {
           _activeCorner = _nearestCorner(p, g);
-        } else if (g.isFreeform) {
+          return;
+        }
+        if (g.isFreeform) {
           _activeFreeHandle = _nearestFreeHandle(p, g);
           if (_activeFreeHandle != null) {
             _freeStartLeft = _freeLeft;
@@ -323,13 +337,13 @@ class _CroppingScreenState extends State<CroppingScreen> {
             _freeStartRight = _freeRight;
             _freeStartBottom = _freeBottom;
             _freeStartTouch = p;
+            return;
           }
-        } else {
-          _startScale = _scale;
-          _startOffsetX = _offsetX;
-          _startOffsetY = _offsetY;
-          _startFocal = p;
         }
+        _startScale = _scale;
+        _startOffsetX = _offsetX;
+        _startOffsetY = _offsetY;
+        _startFocal = p;
       },
       onScaleUpdate: (d) {
         final p = d.localFocalPoint;
@@ -709,6 +723,14 @@ class _CroppingScreenState extends State<CroppingScreen> {
                         _offsetX = 0.0;
                         _offsetY = 0.0;
                         _fineRotation = 0.0;
+                        _freeLeft = 0.0;
+                        _freeTop = 0.0;
+                        _freeRight = 1.0;
+                        _freeBottom = 1.0;
+                        _points[0] = Offset.zero;
+                        _points[1] = const Offset(1, 0);
+                        _points[2] = const Offset(1, 1);
+                        _points[3] = const Offset(0, 1);
                       });
                     }
                   },
@@ -742,25 +764,55 @@ class _CroppingScreenState extends State<CroppingScreen> {
   }
 
   Future<void> _confirmCrop(PhotoController c, _Geo g) async {
-    final meta = c.originalMetadata!;
-    final srcX1 = (g.cropX1 - g.containerW / 2 - _offsetX) / _scale + g.containerW / 2;
-    final srcY1 = (g.cropY1 - g.containerH / 2 - _offsetY) / _scale + g.containerH / 2;
-    final srcX2 = (g.cropX2 - g.containerW / 2 - _offsetX) / _scale + g.containerW / 2;
-    final srcY2 = (g.cropY2 - g.containerH / 2 - _offsetY) / _scale + g.containerH / 2;
-    final relX1 = srcX1 - g.x1;
-    final relY1 = srcY1 - g.y1;
-    final relX2 = srcX2 - g.x1;
-    final relY2 = srcY2 - g.y1;
-    final pxLeft = ((relX1 / g.baseW) * meta.width).round().clamp(0, meta.width);
-    final pxTop = ((relY1 / g.baseH) * meta.height).round().clamp(0, meta.height);
-    final pxRight = ((relX2 / g.baseW) * meta.width).round().clamp(0, meta.width);
-    final pxBottom = ((relY2 / g.baseH) * meta.height).round().clamp(0, meta.height);
+    final meta = c.originalMetadata;
+    if (meta == null) return;
+    final fineDeg = (_fineRotation / 100) * 45;
+    late final int pxLeft;
+    late final int pxTop;
+    late final int croppedW;
+    late final int croppedH;
+
+    if (fineDeg != 0) {
+      final angle = fineDeg * math.pi / 180.0;
+      final cosA = math.cos(angle);
+      final sinA = math.sin(angle);
+      final cropScreenCx = (g.cropX1 + g.cropX2) / 2.0;
+      final cropScreenCy = (g.cropY1 + g.cropY2) / 2.0;
+      final dx = (cropScreenCx - g.containerW / 2.0 - _offsetX) / _scale;
+      final dy = (cropScreenCy - g.containerH / 2.0 - _offsetY) / _scale;
+      final rx = dx * cosA + dy * sinA + g.containerW / 2.0;
+      final ry = -dx * sinA + dy * cosA + g.containerH / 2.0;
+      final centerPx = ((rx - g.x1) / g.baseW) * meta.width;
+      final centerPy = ((ry - g.y1) / g.baseH) * meta.height;
+      croppedW = math.max(1, ((g.cropW / _scale / g.baseW) * meta.width).round());
+      croppedH = math.max(1, ((g.cropH / _scale / g.baseH) * meta.height).round());
+      pxLeft = (centerPx - croppedW / 2.0).round();
+      pxTop = (centerPy - croppedH / 2.0).round();
+    } else {
+      final srcX1 = (g.cropX1 - g.containerW / 2 - _offsetX) / _scale + g.containerW / 2;
+      final srcY1 = (g.cropY1 - g.containerH / 2 - _offsetY) / _scale + g.containerH / 2;
+      final srcX2 = (g.cropX2 - g.containerW / 2 - _offsetX) / _scale + g.containerW / 2;
+      final srcY2 = (g.cropY2 - g.containerH / 2 - _offsetY) / _scale + g.containerH / 2;
+      final relX1 = srcX1 - g.x1;
+      final relY1 = srcY1 - g.y1;
+      final relX2 = srcX2 - g.x1;
+      final relY2 = srcY2 - g.y1;
+      pxLeft = ((relX1 / g.baseW) * meta.width).round().clamp(0, meta.width);
+      pxTop = ((relY1 / g.baseH) * meta.height).round().clamp(0, meta.height);
+      final pxRight = ((relX2 / g.baseW) * meta.width).round().clamp(0, meta.width);
+      final pxBottom = ((relY2 / g.baseH) * meta.height).round().clamp(0, meta.height);
+      croppedW = math.max(1, pxRight - pxLeft);
+      croppedH = math.max(1, pxBottom - pxTop);
+    }
+
     await c.confirmCropAndProcess(
       pixelLeft: pxLeft,
       pixelTop: pxTop,
-      croppedW: math.max(1, pxRight - pxLeft),
-      croppedH: math.max(1, pxBottom - pxTop),
-      fineRotation: (_fineRotation / 100) * 45,
+      croppedW: croppedW,
+      croppedH: croppedH,
+      targetWidthOverride: g.isFreeform ? croppedW : null,
+      targetHeightOverride: g.isFreeform ? croppedH : null,
+      fineRotation: fineDeg,
     );
     if (!mounted) return;
     if (c.processedDisplayBytes != null) {

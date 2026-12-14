@@ -1,19 +1,24 @@
 package com.shamim.photoresizer
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Camera
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.media.ExifInterface
+import android.media.MediaScannerConnection
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -41,6 +46,7 @@ class MainActivity : FlutterActivity() {
     private var imageChannel: MethodChannel? = null
     private var initialShortcutRoute: String? = null
     private var cachedProcessedBitmap: Bitmap? = null
+    private var cachedMayHaveAlpha: Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -68,6 +74,7 @@ class MainActivity : FlutterActivity() {
                     "getCachedRawRgba" -> handleGetCachedRawRgba(result)
                     "compressRgba" -> handleCompressRgba(call, result)
                     "clearCache" -> handleClearCache(result)
+                    "saveToPictures" -> handleSaveToPictures(call, result)
                     else -> result.notImplemented()
                 }
             }
@@ -103,8 +110,99 @@ class MainActivity : FlutterActivity() {
         imageExecutor.execute {
             cachedProcessedBitmap?.recycle()
             cachedProcessedBitmap = null
+            cachedMayHaveAlpha = false
             mainHandler.post { result.success(null) }
         }
+    }
+
+    private fun handleSaveToPictures(call: MethodCall, result: MethodChannel.Result) {
+        val bytes = call.argument<ByteArray>("bytes")
+        val fileName = call.argument<String>("fileName")?.takeIf { it.isNotBlank() }
+            ?: "Photo-Resizer_${System.currentTimeMillis()}.jpg"
+        val mimeType = call.argument<String>("mimeType")?.takeIf { it.isNotBlank() }
+            ?: "image/jpeg"
+
+        if (bytes == null || bytes.isEmpty()) {
+            result.success(false)
+            return
+        }
+
+        imageExecutor.execute {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                        put(
+                            MediaStore.Images.Media.RELATIVE_PATH,
+                            "${Environment.DIRECTORY_PICTURES}/Photo-Resizer",
+                        )
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val resolver = applicationContext.contentResolver
+                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    if (uri == null) {
+                        mainHandler.post { result.success(false) }
+                        return@execute
+                    }
+                    try {
+                        val os = resolver.openOutputStream(uri)
+                        if (os == null) {
+                            resolver.delete(uri, null, null)
+                            mainHandler.post { result.success(false) }
+                            return@execute
+                        }
+                        os.use { it.write(bytes) }
+                        val done = ContentValues().apply {
+                            put(MediaStore.Images.Media.IS_PENDING, 0)
+                        }
+                        resolver.update(uri, done, null, null)
+                        mainHandler.post { result.success(true) }
+                    } catch (_: Throwable) {
+                        try {
+                            resolver.delete(uri, null, null)
+                        } catch (_: Throwable) {
+                        }
+                        mainHandler.post { result.success(false) }
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val picturesRoot = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES,
+                    )
+                    val targetDir = File(picturesRoot, "Photo-Resizer")
+                    if (!targetDir.exists() && !targetDir.mkdirs()) {
+                        mainHandler.post { result.success(false) }
+                        return@execute
+                    }
+                    val outFile = uniqueFile(targetDir, fileName)
+                    outFile.writeBytes(bytes)
+                    MediaScannerConnection.scanFile(
+                        applicationContext,
+                        arrayOf(outFile.absolutePath),
+                        arrayOf(mimeType),
+                        null,
+                    )
+                    mainHandler.post { result.success(true) }
+                }
+            } catch (_: Throwable) {
+                mainHandler.post { result.success(false) }
+            }
+        }
+    }
+
+    private fun uniqueFile(dir: File, fileName: String): File {
+        var candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+        val dot = fileName.lastIndexOf('.')
+        val stem = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ""
+        var index = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$stem ($index)$ext")
+            index++
+        }
+        return candidate
     }
 
     private fun handleCropAndTransform(call: MethodCall, result: MethodChannel.Result) {
@@ -189,12 +287,15 @@ class MainActivity : FlutterActivity() {
                     return@execute
                 }
 
+                val sourceHasAlpha = decodedRaw.hasAlpha()
                 val orientedBitmap = applyExifAndRotation(decodedRaw, exifOrientation, turns)
                 if (orientedBitmap !== decodedRaw) {
                     decodedRaw.recycle()
                 }
                 decodedRaw = null
                 oriented = orientedBitmap
+
+                val mayHaveAlpha = sourceHasAlpha || !cutShape.equals("Square", ignoreCase = true)
 
                 // 3. Render crop/warp, scaling, and shape mask into target Bitmap.
                 val targetBitmap = Bitmap.createBitmap(
@@ -227,41 +328,54 @@ class MainActivity : FlutterActivity() {
                         0f, targetHeight.toFloat(),
                     )
                     val polyMatrix = Matrix()
-                    polyMatrix.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)
+                    if (!polyMatrix.setPolyToPoly(srcPoly, 0, dstPoly, 0, 4)) {
+                        orientedBitmap.recycle()
+                        oriented = null
+                        targetBitmap.recycle()
+                        outBitmap = null
+                        mainHandler.post {
+                            result.error("PROCESS_ERROR", "Invalid perspective points", null)
+                        }
+                        return@execute
+                    }
                     canvas.drawBitmap(orientedBitmap, polyMatrix, paint)
                 } else {
                     val scaleX = orientedBitmap.width.toFloat() / expectedOrientedW.toFloat()
                     val scaleY = orientedBitmap.height.toFloat() / expectedOrientedH.toFloat()
-                    val safeLeft = (left * scaleX).roundToInt().coerceIn(0, orientedBitmap.width - 1)
-                    val safeTop = (top * scaleY).roundToInt().coerceIn(0, orientedBitmap.height - 1)
-                    val safeW = (width * scaleX).roundToInt().coerceIn(1, orientedBitmap.width - safeLeft)
-                    val safeH = (height * scaleY).roundToInt().coerceIn(1, orientedBitmap.height - safeTop)
 
                     canvas.save()
                     if (fineRotation != 0.0 || perspectiveX != 0.0 || perspectiveY != 0.0) {
-                        val matrix = Matrix()
+                        val cropCenterX = (left + width / 2.0f) * scaleX
+                        val cropCenterY = (top + height / 2.0f) * scaleY
+                        val srcW = max(1f, width * scaleX)
+                        val srcH = max(1f, height * scaleY)
+
+                        canvas.translate(targetWidth / 2f, targetHeight / 2f)
                         if (perspectiveX != 0.0 || perspectiveY != 0.0) {
                             val camera = Camera()
+                            val matrix = Matrix()
                             camera.save()
                             camera.rotateX((-perspectiveX).toFloat())
                             camera.rotateY(perspectiveY.toFloat())
                             camera.getMatrix(matrix)
                             camera.restore()
-                            matrix.preTranslate(-targetWidth / 2f, -targetHeight / 2f)
-                            matrix.postTranslate(targetWidth / 2f, targetHeight / 2f)
+                            canvas.concat(matrix)
                         }
                         if (fineRotation != 0.0) {
-                            matrix.postRotate(
-                                (-fineRotation).toFloat(),
-                                targetWidth / 2f,
-                                targetHeight / 2f,
-                            )
+                            canvas.rotate(fineRotation.toFloat())
                         }
-                        canvas.concat(matrix)
+                        canvas.scale(targetWidth / srcW, targetHeight / srcH)
+                        canvas.translate(-cropCenterX, -cropCenterY)
+                        canvas.drawBitmap(orientedBitmap, 0f, 0f, paint)
+                    } else {
+                        val safeLeft = (left * scaleX).roundToInt().coerceIn(0, orientedBitmap.width - 1)
+                        val safeTop = (top * scaleY).roundToInt().coerceIn(0, orientedBitmap.height - 1)
+                        val safeW = (width * scaleX).roundToInt().coerceIn(1, orientedBitmap.width - safeLeft)
+                        val safeH = (height * scaleY).roundToInt().coerceIn(1, orientedBitmap.height - safeTop)
+                        val srcRect = Rect(safeLeft, safeTop, safeLeft + safeW, safeTop + safeH)
+                        val dstRect = RectF(0f, 0f, targetWidth.toFloat(), targetHeight.toFloat())
+                        canvas.drawBitmap(orientedBitmap, srcRect, dstRect, paint)
                     }
-                    val srcRect = Rect(safeLeft, safeTop, safeLeft + safeW, safeTop + safeH)
-                    val dstRect = RectF(0f, 0f, targetWidth.toFloat(), targetHeight.toFloat())
-                    canvas.drawBitmap(orientedBitmap, srcRect, dstRect, paint)
                     canvas.restore()
                 }
 
@@ -271,8 +385,15 @@ class MainActivity : FlutterActivity() {
                 // Cache processed bitmap for instant format switching on PreviewScreen.
                 cachedProcessedBitmap?.recycle()
                 cachedProcessedBitmap = targetBitmap
+                cachedMayHaveAlpha = mayHaveAlpha
 
-                val compressedBytes = compressBitmap(targetBitmap, exportFormat, 90, sizeLimitKb)
+                val compressedBytes = compressBitmap(
+                    targetBitmap,
+                    exportFormat,
+                    90,
+                    sizeLimitKb,
+                    mayHaveAlpha = mayHaveAlpha,
+                )
                 val maxDim = max(targetWidth, targetHeight)
                 val displayBytes = if (maxDim > 1400) {
                     val scale = 1400f / maxDim.toFloat()
@@ -340,7 +461,13 @@ class MainActivity : FlutterActivity() {
                 return@execute
             }
             try {
-                val encoded = compressBitmap(bitmap, format, quality, sizeLimitKb)
+                val encoded = compressBitmap(
+                    bitmap,
+                    format,
+                    quality,
+                    sizeLimitKb,
+                    mayHaveAlpha = cachedMayHaveAlpha,
+                )
                 mainHandler.post {
                     if (encoded != null) {
                         result.success(encoded)
@@ -413,7 +540,13 @@ class MainActivity : FlutterActivity() {
             try {
                 bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
-                val encoded = compressBitmap(bitmap, format, quality, sizeLimitKb)
+                val encoded = compressBitmap(
+                    bitmap,
+                    format,
+                    quality,
+                    sizeLimitKb,
+                    mayHaveAlpha = true,
+                )
                 mainHandler.post {
                     if (encoded != null) {
                         result.success(encoded)
@@ -549,6 +682,7 @@ class MainActivity : FlutterActivity() {
         format: String,
         quality: Int,
         sizeLimitKb: Int?,
+        mayHaveAlpha: Boolean = false,
     ): ByteArray? {
         val hasLimit = sizeLimitKb != null && sizeLimitKb > 0
         when (format.uppercase()) {
@@ -571,10 +705,33 @@ class MainActivity : FlutterActivity() {
                 return binarySearchCompress(bitmap, lossyFormat, sizeLimitKb!!)
             }
             else -> {
-                if (!hasLimit) {
-                    return encodeBitmap(bitmap, Bitmap.CompressFormat.JPEG, quality)
+                var flattened: Bitmap? = null
+                val jpegSource = if (mayHaveAlpha) {
+                    try {
+                        Bitmap.createBitmap(
+                            bitmap.width,
+                            bitmap.height,
+                            Bitmap.Config.ARGB_8888,
+                        ).also { temp ->
+                            val c = Canvas(temp)
+                            c.drawColor(Color.WHITE)
+                            c.drawBitmap(bitmap, 0f, 0f, null)
+                            flattened = temp
+                        }
+                    } catch (_: OutOfMemoryError) {
+                        bitmap
+                    }
+                } else {
+                    bitmap
                 }
-                return binarySearchCompress(bitmap, Bitmap.CompressFormat.JPEG, sizeLimitKb!!)
+                try {
+                    if (!hasLimit) {
+                        return encodeBitmap(jpegSource, Bitmap.CompressFormat.JPEG, quality)
+                    }
+                    return binarySearchCompress(jpegSource, Bitmap.CompressFormat.JPEG, sizeLimitKb!!)
+                } finally {
+                    flattened?.recycle()
+                }
             }
         }
     }

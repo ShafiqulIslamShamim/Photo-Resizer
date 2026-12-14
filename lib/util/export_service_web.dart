@@ -1,12 +1,18 @@
+// ignore: avoid_web_libraries_in_flutter, deprecated_member_use
+import 'dart:html' as html;
 import 'dart:typed_data';
 
-import 'dart:html' as html;
+import 'export_result.dart';
 
 class ExportService {
   /// Triggers a browser download of the encoded image bytes.
-  static Future<bool> saveBytes(Uint8List bytes, String fileName) async {
+  static Future<ExportResult> saveImage(
+    Uint8List bytes,
+    String fileName, {
+    String mimeType = 'image/jpeg',
+  }) async {
     try {
-      final blob = html.Blob(<Object>[bytes]);
+      final blob = html.Blob(<Object>[bytes], mimeType);
       final url = html.Url.createObjectUrlFromBlob(blob);
       final anchor = html.AnchorElement(href: url)
         ..download = fileName
@@ -14,10 +20,17 @@ class ExportService {
       html.document.body?.children.add(anchor);
       anchor.click();
       anchor.remove();
-      html.Url.revokeObjectUrl(url);
-      return true;
+      Future<void>.delayed(const Duration(seconds: 1), () {
+        html.Url.revokeObjectUrl(url);
+      });
+      return const ExportResult(success: true, downloaded: true);
     } catch (_) {
-      return false;
+      return const ExportResult(success: false);
     }
+  }
+
+  static Future<bool> saveBytes(Uint8List bytes, String fileName) async {
+    final result = await saveImage(bytes, fileName);
+    return result.success;
   }
 }

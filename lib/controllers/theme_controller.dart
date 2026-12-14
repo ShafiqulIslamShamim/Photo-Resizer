@@ -22,25 +22,27 @@ class ThemeController {
   static const String _amoledKey = 'amoled_mode';
 
   Future<void> loadSettings() async {
-    final prefs = await SharedPreferences.getInstance();
+    try {
+      final prefs = await SharedPreferences.getInstance();
 
-    final savedModeIndex = prefs.getInt(_themeModeKey);
+      final savedModeIndex = prefs.getInt(_themeModeKey);
 
-    if (savedModeIndex != null &&
-        savedModeIndex >= 0 &&
-        savedModeIndex < AppThemeMode.values.length) {
-      mode.value = AppThemeMode.values[savedModeIndex];
-    }
+      if (savedModeIndex != null &&
+          savedModeIndex >= 0 &&
+          savedModeIndex < AppThemeMode.values.length) {
+        mode.value = AppThemeMode.values[savedModeIndex];
+      }
 
-    final savedColorIndex = prefs.getInt(_themeColorKey);
+      final savedColorIndex = prefs.getInt(_themeColorKey);
 
-    if (savedColorIndex != null &&
-        savedColorIndex >= 0 &&
-        savedColorIndex < AppThemeColor.values.length) {
-      color.value = AppThemeColor.values[savedColorIndex];
-    }
+      if (savedColorIndex != null &&
+          savedColorIndex >= 0 &&
+          savedColorIndex < AppThemeColor.values.length) {
+        color.value = AppThemeColor.values[savedColorIndex];
+      }
 
-    isAmoled.value = prefs.getBool(_amoledKey) ?? false;
+      isAmoled.value = prefs.getBool(_amoledKey) ?? false;
+    } catch (_) {}
 
     try {
       final corePalette = await DynamicColorPlugin.getCorePalette();
@@ -52,22 +54,28 @@ class ThemeController {
   Future<void> updateThemeMode(AppThemeMode newMode) async {
     mode.value = newMode;
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_themeModeKey, newMode.index);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_themeModeKey, newMode.index);
+    } catch (_) {}
   }
 
   Future<void> updateThemeColor(AppThemeColor newColor) async {
     color.value = newColor;
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_themeColorKey, newColor.index);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_themeColorKey, newColor.index);
+    } catch (_) {}
   }
 
   Future<void> updateAmoled(bool enabled) async {
     isAmoled.value = enabled;
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_amoledKey, enabled);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_amoledKey, enabled);
+    } catch (_) {}
   }
 
   void dispose() {

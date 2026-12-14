@@ -6,8 +6,13 @@ import 'settings_links.dart';
 /// In-app Update dialog.
 class CheckUpdateDialog extends StatefulWidget {
   final VoidCallback onDismiss;
+  final ValueChanged<String>? onOpenUrl;
 
-  const CheckUpdateDialog({super.key, required this.onDismiss});
+  const CheckUpdateDialog({
+    super.key,
+    required this.onDismiss,
+    this.onOpenUrl,
+  });
 
   @override
   State<CheckUpdateDialog> createState() => _CheckUpdateDialogState();
@@ -179,9 +184,14 @@ class _CheckUpdateDialogState extends State<CheckUpdateDialog> {
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                       onPressed: () {
+                        final url = updateResult?.downloadUrl;
                         widget.onDismiss();
-                        if (updateResult?.downloadUrl != null) {
-                          openUrl(context, updateResult!.downloadUrl!);
+                        if (url != null) {
+                          if (widget.onOpenUrl != null) {
+                            widget.onOpenUrl!(url);
+                          } else {
+                            openUrl(context, url);
+                          }
                         }
                       },
                     ),

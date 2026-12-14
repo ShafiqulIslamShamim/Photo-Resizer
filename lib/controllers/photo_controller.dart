@@ -284,28 +284,22 @@ class PhotoController extends ChangeNotifier {
         targetHeightInput = size.toString();
         break;
       case '4:3':
-        targetWidthInput = currentW.toString();
-        targetHeightInput = ((currentW * 3) ~/ 4).toString();
+        _applyAspectRatioFit(currentW, currentH, 4, 3);
         break;
       case '16:9':
-        targetWidthInput = currentW.toString();
-        targetHeightInput = ((currentW * 9) ~/ 16).toString();
+        _applyAspectRatioFit(currentW, currentH, 16, 9);
         break;
       case '9:16':
-        targetWidthInput = currentW.toString();
-        targetHeightInput = ((currentW * 16) ~/ 9).toString();
+        _applyAspectRatioFit(currentW, currentH, 9, 16);
         break;
       case '2:3':
-        targetWidthInput = currentW.toString();
-        targetHeightInput = ((currentW * 3) ~/ 2).toString();
+        _applyAspectRatioFit(currentW, currentH, 2, 3);
         break;
       case '3:2':
-        targetWidthInput = currentW.toString();
-        targetHeightInput = ((currentW * 2) ~/ 3).toString();
+        _applyAspectRatioFit(currentW, currentH, 3, 2);
         break;
       case '21:9':
-        targetWidthInput = currentW.toString();
-        targetHeightInput = ((currentW * 9) ~/ 21).toString();
+        _applyAspectRatioFit(currentW, currentH, 21, 9);
         break;
       case kCustomRatio:
         _recalculateCustomRatio();
@@ -386,10 +380,35 @@ class PhotoController extends ChangeNotifier {
   }
 
   static final RegExp _nonDigits = RegExp(r'[^0-9]');
-  static final RegExp _nonDigitsOrDot = RegExp(r'[^0-9.]');
 
   static String _digitsOnly(String s) => s.replaceAll(_nonDigits, '');
-  static String _digitsAndDot(String s) => s.replaceAll(_nonDigitsOrDot, '');
+  static String _digitsAndDot(String s) {
+    final buffer = StringBuffer();
+    var hasDot = false;
+    for (var i = 0; i < s.length; i++) {
+      final code = s.codeUnitAt(i);
+      if (code >= 48 && code <= 57) {
+        buffer.writeCharCode(code);
+      } else if (code == 46 && !hasDot) {
+        hasDot = true;
+        buffer.writeCharCode(code);
+      }
+    }
+    return buffer.toString();
+  }
+
+  void _applyAspectRatioFit(int origW, int origH, double rw, double rh) {
+    if (origW <= 0 || origH <= 0 || rw <= 0 || rh <= 0) return;
+    final targetRatio = rw / rh;
+    final origRatio = origW / origH;
+    if (targetRatio > origRatio) {
+      targetWidthInput = origW.toString();
+      targetHeightInput = math.max(1, (origW / targetRatio).round()).toString();
+    } else {
+      targetHeightInput = origH.toString();
+      targetWidthInput = math.max(1, (origH * targetRatio).round()).toString();
+    }
+  }
 
   void _recalculateCustomRatio() {
     final rw = double.tryParse(customRatioWidth);
@@ -397,9 +416,7 @@ class PhotoController extends ChangeNotifier {
     final meta = _originalMetadata;
     if (meta == null) return;
     if (rw != null && rh != null && rw > 0 && rh > 0) {
-      final targetH = (meta.width * rh / rw).round();
-      targetWidthInput = meta.width.toString();
-      targetHeightInput = targetH.toString();
+      _applyAspectRatioFit(meta.width, meta.height, rw, rh);
     } else {
       targetWidthInput = meta.width.toString();
       targetHeightInput = meta.height.toString();
@@ -413,31 +430,34 @@ class PhotoController extends ChangeNotifier {
     if (meta == null) return;
     final origW = meta.width;
     final origH = meta.height;
+    if (origW <= 0 || origH <= 0) return;
 
     List<int> resolution;
     if (presetName == kCustomPreset) {
-      final mmW = double.tryParse(customMmWidth) ?? 1.0;
-      final mmH = double.tryParse(customMmHeight) ?? 1.0;
+      final parsedW = double.tryParse(customMmWidth);
+      final parsedH = double.tryParse(customMmHeight);
+      final mmW = (parsedW != null && parsedW > 0) ? parsedW : 1.0;
+      final mmH = (parsedH != null && parsedH > 0) ? parsedH : 1.0;
       resolution = [
-        (mmW * 300.0 / 25.4).round(),
-        (mmH * 300.0 / 25.4).round(),
+        math.max(1, (mmW * 300.0 / 25.4).round()),
+        math.max(1, (mmH * 300.0 / 25.4).round()),
       ];
     } else {
       resolution = kSizePresets[presetName] ?? [origW, origH];
     }
 
-    final presetW = resolution[0];
-    final presetH = resolution[1];
+    final presetW = math.max(1, resolution[0]);
+    final presetH = math.max(1, resolution[1]);
 
     if (presetResolutionMode == PresetResolutionMode.maximum) {
       final presetRatio = presetW / presetH;
       final origRatio = origW / origH;
       if (presetRatio > origRatio) {
         targetWidthInput = origW.toString();
-        targetHeightInput = (origW / presetRatio).round().toString();
+        targetHeightInput = math.max(1, (origW / presetRatio).round()).toString();
       } else {
         targetHeightInput = origH.toString();
-        targetWidthInput = (origH * presetRatio).round().toString();
+        targetWidthInput = math.max(1, (origH * presetRatio).round()).toString();
       }
     } else {
       targetWidthInput = presetW.toString();
@@ -457,19 +477,22 @@ class PhotoController extends ChangeNotifier {
     await WidgetsBinding.instance.endOfFrame;
     try {
       final nextTurns = (_rotationTurns + 1) % 4;
+      // Fast regeneration of rotated display preview directly from source
+      final rotatedDisplay = await ImageUtils.createDisplayPreview(
+        source,
+        maxSize: 1400,
+        rotationTurns: nextTurns,
+      );
       _rotationTurns = nextTurns;
       _originalMetadata = oldMeta.copyWith(
         width: oldMeta.height,
         height: oldMeta.width,
       );
-      // Fast regeneration of rotated display preview directly from source
-      _originalDisplayBytes = await ImageUtils.createDisplayPreview(
-        source,
-        maxSize: 1400,
-        rotationTurns: nextTurns,
-      );
+      _originalDisplayBytes = rotatedDisplay;
 
-      if (selectedPresetRatio == 'Original') {
+      if (selectedPresetSize != 'None') {
+        updatePresetSizeResolution();
+      } else if (selectedPresetRatio == 'Original') {
         targetWidthInput = _originalMetadata!.width.toString();
         targetHeightInput = _originalMetadata!.height.toString();
       } else {
@@ -494,6 +517,8 @@ class PhotoController extends ChangeNotifier {
     required int pixelTop,
     required int croppedW,
     required int croppedH,
+    int? targetWidthOverride,
+    int? targetHeightOverride,
     double fineRotation = 0,
     double perspectiveX = 0,
     double perspectiveY = 0,
@@ -506,8 +531,18 @@ class PhotoController extends ChangeNotifier {
     notifyListeners();
     await WidgetsBinding.instance.endOfFrame;
     try {
-      final targetW = int.tryParse(targetWidthInput) ?? meta.width;
-      final targetH = int.tryParse(targetHeightInput) ?? meta.height;
+      final parsedW = int.tryParse(targetWidthInput);
+      final parsedH = int.tryParse(targetHeightInput);
+      final targetW = math.max(
+        1,
+        targetWidthOverride ??
+            ((parsedW != null && parsedW > 0) ? parsedW : meta.width),
+      );
+      final targetH = math.max(
+        1,
+        targetHeightOverride ??
+            ((parsedH != null && parsedH > 0) ? parsedH : meta.height),
+      );
       final exportFmt = _originalMetadata?.format ?? ExportFormat.jpg;
       final sizeLimit = _currentSizeLimitKb();
 

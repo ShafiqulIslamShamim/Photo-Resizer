@@ -42,9 +42,6 @@ class MainSettingsView extends StatefulWidget {
 class _MainSettingsViewState extends State<MainSettingsView> {
   String appVersion = '1.5.0';
 
-  bool showNewsDialog = false;
-  bool showUpdateDialog = false;
-
   @override
   void initState() {
     super.initState();
@@ -89,11 +86,9 @@ class _MainSettingsViewState extends State<MainSettingsView> {
           style: TextStyle(fontWeight: FontWeight.w600),
         ),
       ),
-      body: Stack(
+      body: ListView(
+        padding: EdgeInsets.zero,
         children: [
-          ListView(
-            padding: EdgeInsets.zero,
-            children: [
               const SizedBox(height: 4),
 
               const SectionTitle(title: 'Appearance'),
@@ -132,9 +127,20 @@ class _MainSettingsViewState extends State<MainSettingsView> {
                     leadingContent: const Icon(Icons.campaign),
                     trailingContent: const Icon(Icons.keyboard_arrow_right),
                     onTap: () {
-                      setState(() {
-                        showNewsDialog = true;
-                      });
+                      showDialog<void>(
+                        context: context,
+                        builder: (dialogContext) => NewsUpdatesDialog(
+                          onDismiss: () => Navigator.of(dialogContext).pop(),
+                          onFacebookClick: () => openUrl(
+                            context,
+                            'https://www.facebook.com/profile.php?id=61565454281998',
+                          ),
+                          onGithubClick: () => openUrl(
+                            context,
+                            'https://github.com/ShafiqulIslamShamim/',
+                          ),
+                        ),
+                      );
                     },
                   ),
 
@@ -147,9 +153,13 @@ class _MainSettingsViewState extends State<MainSettingsView> {
                     leadingContent: const Icon(Icons.system_update),
                     trailingContent: const Icon(Icons.keyboard_arrow_right),
                     onTap: () {
-                      setState(() {
-                        showUpdateDialog = true;
-                      });
+                      showDialog<void>(
+                        context: context,
+                        builder: (dialogContext) => CheckUpdateDialog(
+                          onDismiss: () => Navigator.of(dialogContext).pop(),
+                          onOpenUrl: (url) => openUrl(context, url),
+                        ),
+                      );
                     },
                   ),
 
@@ -222,32 +232,6 @@ class _MainSettingsViewState extends State<MainSettingsView> {
               ),
 
               const SizedBox(height: 24),
-            ],
-          ),
-
-          if (showNewsDialog)
-            NewsUpdatesDialog(
-              onDismiss: () {
-                setState(() {
-                  showNewsDialog = false;
-                });
-              },
-              onFacebookClick: () => openUrl(
-                context,
-                'https://www.facebook.com/profile.php?id=61565454281998',
-              ),
-              onGithubClick: () =>
-                  openUrl(context, 'https://github.com/ShafiqulIslamShamim/'),
-            ),
-
-          if (showUpdateDialog)
-            CheckUpdateDialog(
-              onDismiss: () {
-                setState(() {
-                  showUpdateDialog = false;
-                });
-              },
-            ),
         ],
       ),
     );

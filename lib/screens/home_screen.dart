@@ -26,17 +26,22 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final PhotoController _controller = PhotoController();
   final ImagePicker _picker = ImagePicker();
+  ThemeController? _fallbackThemeController;
+
+  ThemeController get _effectiveThemeController =>
+      widget.themeController ?? (_fallbackThemeController ??= ThemeController());
 
   @override
   void dispose() {
     _controller.dispose();
+    _fallbackThemeController?.dispose();
     super.dispose();
   }
 
   void _openSettings() {
     Navigator.of(context).push(
       SettingsScreen.route(
-        themeController: widget.themeController ?? ThemeController(),
+        themeController: _effectiveThemeController,
       ),
     );
   }
@@ -176,7 +181,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        'Resize, crop, and compress metadata to fit any target dimensions and KB files instantly. Clean client-side rendering.',
+                        'Resize, crop, and compress images to fit any target dimensions and KB files instantly. Clean client-side rendering.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 14,

@@ -82,7 +82,9 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            if (secrets != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 }

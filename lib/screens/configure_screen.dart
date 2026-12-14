@@ -66,6 +66,10 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
   final _ratioWidthCtrl = TextEditingController();
   final _ratioHeightCtrl = TextEditingController();
   final _limitCtrl = TextEditingController();
+  ThemeController? _fallbackThemeController;
+
+  ThemeController get _effectiveThemeController =>
+      widget.themeController ?? (_fallbackThemeController ??= ThemeController());
 
   static const List<String> _segments = ['Custom Size', 'Preset Size', 'Aspect Ratio'];
   static const List<String> _shapes = ['Square', 'Circle', 'Triangle'];
@@ -99,15 +103,19 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
     ]) {
       controller.dispose();
     }
+    _fallbackThemeController?.dispose();
     super.dispose();
   }
 
   /// Keeps a text field in sync with controller state without moving the caret.
   void _sync(TextEditingController field, String value) {
     if (field.text == value) return;
-    final selection = field.selection;
-    field.text = value;
-    field.selection = selection;
+    final base = field.selection.baseOffset.clamp(0, value.length);
+    final extent = field.selection.extentOffset.clamp(0, value.length);
+    field.value = TextEditingValue(
+      text: value,
+      selection: TextSelection(baseOffset: base, extentOffset: extent),
+    );
   }
 
   @override
@@ -128,7 +136,13 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
         _sync(_limitCtrl, c.sizeLimitInput);
 
         final meta = c.originalMetadata;
-        return Scaffold(
+        return PopScope(
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) {
+              c.syncScreenState(ScreenState.welcome);
+            }
+          },
+          child: Scaffold(
           backgroundColor: colors.surface,
           appBar: AppBar(
             backgroundColor: colors.surface,
@@ -162,8 +176,7 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
                   } else {
                     Navigator.of(context).push(
                       SettingsScreen.route(
-                        themeController:
-                            widget.themeController ?? ThemeController(),
+                        themeController: _effectiveThemeController,
                       ),
                     );
                   }
@@ -208,6 +221,7 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
                     ],
                   ),
           ),
+        ),
         );
       },
     );
@@ -476,7 +490,7 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                _metaColumn('Original Format', 'JPEG File', colors),
+                _metaColumn('Original Format', '${meta.format.label} File', colors),
                 _metaColumn(
                   'Resolution',
                   '${meta.width} × ${meta.height} px',
@@ -501,16 +515,30 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
   }
 
   Widget _metaColumn(String label, String value, ColorScheme colors) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant)),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+    return Flexible(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+            ),
+            const SizedBox(height: 2),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
@@ -717,7 +745,7 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
             const SizedBox(height: 12),
             if (c.isAutoCompress)
               _infoRow(
-                'Preserve maximum fidelity and clarity using standard default JPEG optimization without forced downscaling.',
+                'Preserve maximum fidelity and clarity using standard default image optimization without forced downscaling.',
                 colors,
                 fontSize: 12,
               )
@@ -783,6 +811,7 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
                       'target_width': width,
                       'target_height': height,
                     });
+                    if (!context.mounted) return;
                     c.openCropping();
                     Navigator.of(context).push(
                       CroppingScreen.route(
@@ -847,17 +876,36 @@ class _ConfigureScreenState extends State<ConfigureScreen> {
   }
 }
 
-/// Allows digits and a single decimal point, like the Kotlin filter.
+/// Allows digits and a single decimal point, preserving cursor position.
 class _DigitsAndDotFormatter extends TextInputFormatter {
   @override
   TextEditingValue formatEditUpdate(
     TextEditingValue oldValue,
     TextEditingValue newValue,
   ) {
-    final filtered = newValue.text.replaceAll(RegExp(r'[^0-9.]'), '');
-    return newValue.copyWith(
+    final text = newValue.text;
+    final buffer = StringBuffer();
+    var hasDot = false;
+    var removedBeforeCursor = 0;
+    final cursor = newValue.selection.extentOffset;
+
+    for (var i = 0; i < text.length; i++) {
+      final code = text.codeUnitAt(i);
+      if (code >= 48 && code <= 57) {
+        buffer.writeCharCode(code);
+      } else if (code == 46 && !hasDot) {
+        hasDot = true;
+        buffer.writeCharCode(code);
+      } else if (i < cursor) {
+        removedBeforeCursor++;
+      }
+    }
+
+    final filtered = buffer.toString();
+    final newCursor = (cursor - removedBeforeCursor).clamp(0, filtered.length);
+    return TextEditingValue(
       text: filtered,
-      selection: TextSelection.collapsed(offset: filtered.length),
+      selection: TextSelection.collapsed(offset: newCursor),
     );
   }
 }

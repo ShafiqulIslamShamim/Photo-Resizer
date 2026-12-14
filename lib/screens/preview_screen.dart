@@ -56,12 +56,22 @@ class _PreviewScreenState extends State<PreviewScreen> {
   late int _savedBytes;
   bool _computingSize = false;
   double _sliderFraction = 0.5;
+  ThemeController? _fallbackThemeController;
+
+  ThemeController get _effectiveThemeController =>
+      widget.themeController ?? (_fallbackThemeController ??= ThemeController());
 
   @override
   void initState() {
     super.initState();
     _format = widget.controller.originalMetadata?.format ?? ExportFormat.jpg;
     _savedBytes = widget.controller.processedSizeBytes;
+  }
+
+  @override
+  void dispose() {
+    _fallbackThemeController?.dispose();
+    super.dispose();
   }
 
   void _selectFormat(ExportFormat format) {
@@ -90,7 +100,13 @@ class _PreviewScreenState extends State<PreviewScreen> {
         final meta = c.originalMetadata;
         final processedBytes = c.processedDisplayBytes;
         final saved = _savedBytes;
-        return Scaffold(
+        return PopScope(
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) {
+              c.syncScreenState(ScreenState.cropping);
+            }
+          },
+          child: Scaffold(
           backgroundColor: colors.surface,
           appBar: AppBar(
             backgroundColor: colors.surface,
@@ -120,8 +136,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                   } else {
                     Navigator.of(context).push(
                       SettingsScreen.route(
-                        themeController:
-                            widget.themeController ?? ThemeController(),
+                        themeController: _effectiveThemeController,
                       ),
                     );
                   }
@@ -193,6 +208,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                     ],
                   ),
           ),
+        ),
         );
       },
     );
@@ -200,10 +216,20 @@ class _PreviewScreenState extends State<PreviewScreen> {
 
   /// Mirrors the Compose "Stats badge" Card in PreviewScreen.kt.
   Widget _statsCard(ImageMetadata meta, int saved, ColorScheme colors) {
-    // Compose uses toInt() (truncation), then coerceIn(0, 100).
+    final isSmaller = saved <= meta.sizeBytes;
     final pct = meta.sizeBytes > 0
         ? (((meta.sizeBytes - saved) / meta.sizeBytes) * 100).toInt().clamp(0, 100)
         : 0;
+    final growthPct = meta.sizeBytes > 0 && !isSmaller
+        ? (((saved - meta.sizeBytes) / meta.sizeBytes) * 100).round()
+        : 0;
+    final badgeText = isSmaller ? '$pct% Scaled Down' : '+$growthPct% Larger';
+    final titleText = isSmaller
+        ? 'Compressed ${ImageUtils.formatFileSize(meta.sizeBytes)} to ${ImageUtils.formatFileSize(saved)}'
+        : 'Converted ${ImageUtils.formatFileSize(meta.sizeBytes)} to ${ImageUtils.formatFileSize(saved)}';
+    final subtitleText = isSmaller
+        ? 'A perfect slim copy optimized for online portals, applications, or social sharing.'
+        : 'Lossless format or higher target resolution increased file size.';
     return SizedBox(
       width: double.infinity,
       child: Card(
@@ -224,7 +250,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
-                  '$pct% Scaled Down',
+                  badgeText,
                   style: TextStyle(
                     color: colors.onPrimary,
                     fontWeight: FontWeight.w800,
@@ -241,7 +267,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                       children: [
                         Flexible(
                           child: Text(
-                            'Compressed ${ImageUtils.formatFileSize(meta.sizeBytes)} to ${ImageUtils.formatFileSize(saved)}',
+                            titleText,
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.bold,
@@ -263,7 +289,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                       ],
                     ),
                     Text(
-                      'A perfect slim copy optimized for online portals, applications, or social sharing.',
+                      subtitleText,
                       style: TextStyle(
                         fontSize: 11,
                         color: colors.onPrimaryContainer.withValues(alpha: 0.8),
@@ -416,7 +442,10 @@ class _PreviewScreenState extends State<PreviewScreen> {
                     Positioned.fill(
                       child: ClipRect(
                         clipper: _RightFractionClipper(_sliderFraction),
-                        child: Image.memory(processed, fit: BoxFit.contain),
+                        child: ColoredBox(
+                          color: colors.surface,
+                          child: Image.memory(processed, fit: BoxFit.contain),
+                        ),
                       ),
                     ),
                     Positioned(
@@ -430,6 +459,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
                       top: 110,
                       child: GestureDetector(
                         onHorizontalDragUpdate: (d) {
+                          if (width <= 0) return;
                           setState(() {
                             _sliderFraction =
                                 (_sliderFraction + d.delta.dx / width).clamp(0.001, 0.999);
@@ -652,20 +682,25 @@ class _PreviewScreenState extends State<PreviewScreen> {
     try {
       final bytes = await c.encodeForExport(_format);
       final name = '${c.suggestedExportName()}.${_format.extension}';
-      final ok = await ExportService.saveBytes(bytes, name);
+      final result = await ExportService.saveImage(
+        bytes,
+        name,
+        mimeType: _format.mimeType,
+      );
       await AppAnalytics.logEvent('save_image', {
         'format': _format.name,
-        'success': ok.toString(),
+        'success': result.success.toString(),
       });
       if (!mounted) return;
+      final message = !result.success
+          ? 'Failed to export image'
+          : result.savedToPictures
+              ? 'Saved successfully to Pictures/Photo-Resizer!'
+              : result.downloaded
+                  ? 'Download started!'
+                  : 'Exported image successfully!';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            ok
-                ? 'Saved successfully to Pictures/Photo-Resizer!'
-                : 'Failed to export image',
-          ),
-        ),
+        SnackBar(content: Text(message)),
       );
     } catch (_) {
       if (!mounted) return;
